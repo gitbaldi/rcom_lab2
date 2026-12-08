@@ -1,32 +1,3 @@
-/**
- * RCOM - Lab 2 - Parte 1
- * Aplicacao "download": cliente FTP simples (RFC 959) que descarrega UM ficheiro.
- *
- * Uso:
- *   ./download ftp://[<user>:<password>@]<host>/<url-path>
- *
- * Exemplos:
- *   ./download ftp://ftp.netlab.fe.up.pt/pub/teste.txt
- *   ./download ftp://rcom:rcom@ftp.netlab.fe.up.pt/var/ftp/pub/teste.txt
- *   ./download ftp://demo:password@test.rebex.net/readme.txt
- *
- * Passos (caso de uso unico):
- *   1. Interpretar o URL (RFC 1738)
- *   2. Resolver o nome do host -> IP (gethostbyname, DNS)
- *   3. Abrir a ligacao de CONTROLO (TCP, porta 21) e ler a resposta 220
- *   4. Autenticar: USER / PASS (anonymous se nao houver user no URL)
- *   5. TYPE I (modo binario)
- *   6. PASV -> resposta 227 (h1,h2,h3,h4,p1,p2) -> porta = p1*256 + p2
- *   7. Abrir a ligacao de DADOS (TCP) para esse IP:porta
- *   8. RETR <path> -> 150, ler os dados ate o servidor fechar a ligacao de dados
- *   9. Ler 226 (Transfer complete) na ligacao de controlo
- *  10. QUIT e fechar tudo. O ficheiro fica guardado na pasta atual (CWD).
- *
- * Em caso de erro, o programa indica em que FASE falhou.
- *
- * Compilar:  gcc -Wall -o download download.c
- */
-
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -41,7 +12,6 @@
 #define MAX_REPLY   1024
 #define BUF_SIZE    4096
 
-/* Partes do URL */
 struct url {
     char user[MAX_STR];
     char password[MAX_STR];
@@ -51,7 +21,7 @@ struct url {
     char ip[64];             /* preenchido depois do DNS */
 };
 
-/* Termina indicando a fase em que o download falhou */
+
 static void fail(const char *phase, const char *detail) {
     fprintf(stderr, "\n[ERRO] Falhou na fase: %s\n", phase);
     if (detail && *detail)
@@ -59,9 +29,7 @@ static void fail(const char *phase, const char *detail) {
     exit(EXIT_FAILURE);
 }
 
-/* ------------------------------------------------------------------ */
-/* 1. Parsing do URL: ftp://[<user>:<password>@]<host>/<url-path>      */
-/* ------------------------------------------------------------------ */
+/* 1. Parsing do URL:    */
 static int parse_url(const char *input, struct url *u) {
     const char *prefix = "ftp://";
     memset(u, 0, sizeof(*u));
@@ -74,9 +42,8 @@ static int parse_url(const char *input, struct url *u) {
     /* host termina na primeira '/' */
     const char *slash = strchr(p, '/');
     if (slash == NULL || *(slash + 1) == '\0')
-        return -1;                       /* falta o caminho do ficheiro */
-
-    /* Parte antes da '/': [user:password@]host  (o '@' e o ultimo antes da '/') */
+        return -1;                       
+    
     char authority[MAX_STR];
     size_t alen = slash - p;
     if (alen == 0 || alen >= sizeof(authority)) return -1;
@@ -87,7 +54,7 @@ static int parse_url(const char *input, struct url *u) {
     if (at != NULL) {
         *at = '\0';
         char *colon = strchr(authority, ':');
-        if (colon == NULL) return -1;     /* formato exige user:password@ */
+        if (colon == NULL) return -1;     
         *colon = '\0';
         strncpy(u->user, authority, MAX_STR - 1);
         strncpy(u->password, colon + 1, MAX_STR - 1);
@@ -100,12 +67,9 @@ static int parse_url(const char *input, struct url *u) {
     }
     if (u->host[0] == '\0') return -1;
 
-    /* Caminho absoluto (comeca em '/'), ex: /pub/teste.txt
-       No servidor do netlab os ficheiros sao indicados com caminho absoluto
-       (/pub/teste.txt em anonimo, /var/ftp/pub/teste.txt com rcom:rcom). */
+    
     strncpy(u->path, slash, MAX_STR - 1);
 
-    /* Nome do ficheiro = depois da ultima '/' */
     const char *last = strrchr(u->path, '/');
     strncpy(u->filename, last ? last + 1 : u->path, MAX_STR - 1);
     if (u->filename[0] == '\0') return -1;   /* URL termina em '/' -> nao e ficheiro */
@@ -113,9 +77,9 @@ static int parse_url(const char *input, struct url *u) {
     return 0;
 }
 
-/* ------------------------------------------------------------------ */
-/* 2. DNS: nome -> IP (baseado em getip.c)                             */
-/* ------------------------------------------------------------------ */
+
+/* 2. DNS: nome -> IP (getip.c)                             */
+
 static int resolve_host(struct url *u) {
     struct hostent *h = gethostbyname(u->host);
     if (h == NULL) return -1;
@@ -123,17 +87,17 @@ static int resolve_host(struct url *u) {
     return 0;
 }
 
-/* ------------------------------------------------------------------ */
-/* Abrir ligacao TCP a ip:port (baseado em clientTCP.c)                */
-/* ------------------------------------------------------------------ */
+
+/* Abrir ligacao TCP(clientTCP.c)                */
+
 static int connect_tcp(const char *ip, int port) {
     int sockfd;
     struct sockaddr_in server_addr;
 
     memset(&server_addr, 0, sizeof(server_addr));
     server_addr.sin_family = AF_INET;
-    server_addr.sin_addr.s_addr = inet_addr(ip);   /* ordem de rede */
-    server_addr.sin_port = htons(port);            /* ordem de rede */
+    server_addr.sin_addr.s_addr = inet_addr(ip);   
+    server_addr.sin_port = htons(port);           
 
     if ((sockfd = socket(AF_INET, SOCK_STREAM, 0)) < 0) {
         perror("socket()");
@@ -147,17 +111,13 @@ static int connect_tcp(const char *ip, int port) {
     return sockfd;
 }
 
-/* ------------------------------------------------------------------ */
-/* Ler UMA resposta do servidor (pode ter varias linhas).              */
-/* Resposta multi-linha: "123-texto" ... ate "123 texto".              */
-/* Devolve o codigo (ex: 220) ou -1. Guarda a ultima linha em 'last'.  */
-/* ------------------------------------------------------------------ */
+
+/* Ler resposta do servidor              */
 static int read_reply(FILE *ctrl, char *last, size_t last_size) {
     char line[MAX_REPLY];
     int code = -1;
     char code_str[4] = {0};
 
-    /* primeira linha com codigo: 3 digitos seguidos de ' ' ou '-' */
     while (1) {
         if (fgets(line, sizeof(line), ctrl) == NULL) return -1;
         printf("< %s", line);
@@ -172,7 +132,7 @@ static int read_reply(FILE *ctrl, char *last, size_t last_size) {
     code = atoi(code_str);
 
     if (line[3] == '-') {
-        /* multi-linha: ler ate encontrar "<codigo> " no inicio da linha */
+      
         while (1) {
             if (fgets(line, sizeof(line), ctrl) == NULL) return -1;
             printf("< %s", line);
@@ -187,7 +147,6 @@ static int read_reply(FILE *ctrl, char *last, size_t last_size) {
     return code;
 }
 
-/* Enviar um comando terminado em CRLF ("\r\n") */
 static int send_cmd(int sockfd, const char *cmd, const char *arg) {
     char buf[MAX_REPLY];
     if (arg)
@@ -195,7 +154,6 @@ static int send_cmd(int sockfd, const char *cmd, const char *arg) {
     else
         snprintf(buf, sizeof(buf), "%s\r\n", cmd);
 
-    /* nao mostrar a password no ecra */
     if (strcmp(cmd, "PASS") == 0) printf("> PASS ****\n");
     else printf("> %s", buf);
 
@@ -207,7 +165,6 @@ static int send_cmd(int sockfd, const char *cmd, const char *arg) {
     return 0;
 }
 
-/* Interpretar "227 Entering Passive Mode (h1,h2,h3,h4,p1,p2)" */
 static int parse_pasv(const char *reply, char *ip, size_t ip_size, int *port) {
     int h1, h2, h3, h4, p1, p2;
     const char *start = strchr(reply, '(');
@@ -224,7 +181,7 @@ int main(int argc, char *argv[]) {
     char reply[MAX_REPLY];
     int code;
 
-    setvbuf(stdout, NULL, _IONBF, 0);   /* mostrar o dialogo FTP imediatamente */
+    setvbuf(stdout, NULL, _IONBF, 0);   
 
     if (argc != 2) {
         fprintf(stderr, "Uso: %s ftp://[<user>:<password>@]<host>/<url-path>\n", argv[0]);
@@ -252,7 +209,7 @@ int main(int argc, char *argv[]) {
     if (ctrl_fd < 0)
         fail("3 - abrir ligacao de controlo (porta 21)", u.ip);
 
-    FILE *ctrl = fdopen(ctrl_fd, "r");   /* para ler linha a linha */
+    FILE *ctrl = fdopen(ctrl_fd, "r");  
     if (ctrl == NULL)
         fail("3 - abrir ligacao de controlo", "fdopen()");
 
@@ -327,7 +284,7 @@ int main(int argc, char *argv[]) {
         fail("8 - receber dados", "erro na ligacao de dados");
     }
     fclose(out);
-    close(data_fd);     /* o servidor ja fechou a ligacao de dados */
+    close(data_fd);     
     printf("  -> recebidos %ld bytes\n", total);
 
     /* ---- Fase 9: confirmacao da transferencia ---- */
@@ -337,8 +294,8 @@ int main(int argc, char *argv[]) {
 
     /* ---- Fase 10: terminar ---- */
     send_cmd(ctrl_fd, "QUIT", NULL);
-    read_reply(ctrl, reply, sizeof(reply));   /* 221 Goodbye */
-    fclose(ctrl);                             /* fecha tambem ctrl_fd */
+    read_reply(ctrl, reply, sizeof(reply));   
+    fclose(ctrl);                             
 
     printf("\nSUCESSO: ficheiro '%s' guardado (%ld bytes).\n", u.filename, total);
     return 0;
